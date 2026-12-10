@@ -1,8 +1,8 @@
 /**
- * iPad (10th Gen Portrait & Landscape) Custom Virtual Numpad & Physical Keyboard Fix (v3)
- * 1. 豎向模式：鍵盤停靠底部，頁面自動增加 padding-bottom，零遮擋。
- * 2. 橫向模式：透過純 CSS Media Query 自動停靠右側空白區域，頁面增加 padding-right。
- * 3. 修正 iPadOS Safari 連續作答後無法提交的問題，並完整保留實體鍵盤輸入功能。
+ * iPad (10th Gen Portrait & Landscape) Custom Virtual Numpad & Physical Keyboard Fix (v4)
+ * 1. 橫向模式：鍵盤固定停靠右側空白處，答題與顯示解答期間保持不跳動；手動收起後保持收起並置中題目。
+ * 2. 豎向模式：鍵盤停靠底部並自動推高留白，顯示解答時自動收起避免遮擋。
+ * 3. 完整保留實體鍵盤輸入功能。
  */
 (function () {
   // 1. 確保 viewport 設定正確
@@ -16,25 +16,37 @@
     meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
   }
 
+  // 標記頁面是否有 <main>，讓橫向留白優先套用在 <main> 上以保持頂部導覽列全寬
+  if (document.querySelector('main')) {
+    document.body.classList.add('vnumpad-has-main');
+  }
+
   // 2. 注入純 CSS 響應式樣式（豎向底部 / 橫向右側）
   const style = document.createElement('style');
   style.textContent = `
+    html, body, main {
+      transition: padding-bottom 0.2s ease, padding-right 0.2s ease;
+    }
+
     html, body {
       min-height: 100dvh;
-      transition: padding-bottom 0.2s ease, padding-right 0.2s ease;
     }
 
     /* 豎向模式開啟鍵盤時：底部留白 */
     body.vnumpad-open {
       padding-bottom: 300px !important;
-      padding-right: 0 !important;
     }
 
-    /* 橫向模式（iPad 橫置）開啟鍵盤時：右側留白 */
+    /* 橫向模式（iPad 橫置）開啟鍵盤時：右側留白，未開啟或收起時自動置中 */
     @media (orientation: landscape) and (min-width: 768px) {
       body.vnumpad-open {
         padding-bottom: 0 !important;
-        padding-right: 312px !important;
+      }
+      body.vnumpad-open.vnumpad-has-main main {
+        padding-right: 316px !important;
+      }
+      body.vnumpad-open:not(.vnumpad-has-main) {
+        padding-right: 316px !important;
       }
     }
 
@@ -188,7 +200,7 @@
       box-shadow: 0 1px 0 #1e4e8c;
     }
 
-    /* 懸浮喚出按鈕 */
+    /* 懸浮喚出按鈕（收起鍵盤時顯示於右下角） */
     #ipad-vnumpad-fab {
       position: fixed;
       right: calc(18px + env(safe-area-inset-right));
@@ -215,6 +227,12 @@
   document.head.appendChild(style);
 
   // 3. 工具函式
+  const landscapeMQ = window.matchMedia('(orientation: landscape) and (min-width: 768px)');
+
+  function isLandscapeMode() {
+    return landscapeMQ.matches;
+  }
+
   function isElementVisible(el) {
     if (!el) return false;
     return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
@@ -252,9 +270,10 @@
     document.querySelectorAll('input').forEach(patchInputElement);
   }
 
-  function getVisibleMathInputs() {
+  // includeDisabled = true 時，可偵測「仍在答題畫面但剛提交完（input 暫時 disabled）」的狀態
+  function getVisibleMathInputs(includeDisabled = false) {
     return Array.from(document.querySelectorAll('input')).filter(
-      (el) => isNumericMathInput(el) && !el.disabled && isElementVisible(el)
+      (el) => isNumericMathInput(el) && isElementVisible(el) && (includeDisabled || !el.disabled)
     );
   }
 
@@ -265,11 +284,11 @@
     if (activeInput && !activeInput.disabled && isElementVisible(activeInput)) {
       return activeInput;
     }
-    const visibleInputs = getVisibleMathInputs();
-    if (visibleInputs.length > 0) {
-      activeInput = visibleInputs.includes(document.activeElement)
+    const enabledInputs = getVisibleMathInputs(false);
+    if (enabledInputs.length > 0) {
+      activeInput = enabledInputs.includes(document.activeElement)
         ? document.activeElement
-        : visibleInputs[0];
+        : enabledInputs[0];
       return activeInput;
     }
     activeInput = null;
@@ -318,16 +337,13 @@
   fab.innerText = '⌨ 數字鍵盤';
   document.body.appendChild(fab);
 
-  // 5. 顯示 / 隱藏鍵盤
-  function showPad(inputEl) {
-    if (!inputEl || inputEl.disabled || !isElementVisible(inputEl)) return;
-    activeInput = inputEl;
+  // 5. 統一狀態同步：決定鍵盤顯示、收起與畫面置中
+  function openPadVisual(scrollIntoViewInPortrait = false) {
     pad.classList.add('visible');
     document.body.classList.add('vnumpad-open');
     fab.classList.remove('visible');
 
-    // 僅在豎向模式自動捲動至可視範圍中央
-    if (!window.matchMedia('(orientation: landscape) and (min-width: 768px)').matches) {
+    if (scrollIntoViewInPortrait && !isLandscapeMode() && activeInput && isElementVisible(activeInput)) {
       setTimeout(() => {
         if (activeInput && isElementVisible(activeInput)) {
           activeInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -336,17 +352,51 @@
     }
   }
 
-  function hidePad(showFabButton = false) {
+  function closePadVisual(showFabButton = false) {
     pad.classList.remove('visible');
     document.body.classList.remove('vnumpad-open');
-    if (showFabButton && ensureValidActiveInput()) {
+    if (showFabButton) {
       fab.classList.add('visible');
     } else {
       fab.classList.remove('visible');
     }
   }
 
-  // 6. 虛擬按鍵處理（將提交動作與 pointerdown 解耦，避免 iPadOS Safari 攔截）
+  function syncPadState(scrollIntoViewInPortrait = false) {
+    const allQuizInputs = getVisibleMathInputs(true);
+
+    // 1. 已離開答題頁面（如回到首頁或進入成績報告）：完全隱藏並重設手動收起狀態
+    if (allQuizInputs.length === 0) {
+      activeInput = null;
+      manuallyHidden = false;
+      closePadVisual(false);
+      return;
+    }
+
+    ensureValidActiveInput();
+
+    // 2. 若學生按了「收起」，保持收起並讓題目重新置中，僅顯示右下角喚出鈕
+    if (manuallyHidden) {
+      closePadVisual(true);
+      return;
+    }
+
+    // 3. 橫向模式：只要在答題頁面（包含顯示正確答案時），一律保持鍵盤顯示，避免畫面跳動
+    if (isLandscapeMode()) {
+      openPadVisual(false);
+      return;
+    }
+
+    // 4. 豎向模式：有可輸入的欄位時顯示鍵盤，顯示解答（disabled）時自動收起以免遮擋
+    const enabledInputs = getVisibleMathInputs(false);
+    if (enabledInputs.length > 0) {
+      openPadVisual(scrollIntoViewInPortrait);
+    } else {
+      closePadVisual(false);
+    }
+  }
+
+  // 6. 虛擬按鍵處理
   function insertText(input, text) {
     if (!input || input.disabled) return;
     const start = input.selectionStart ?? input.value.length;
@@ -388,7 +438,7 @@
       const btnNext = document.getElementById('btn-next');
       const btnSubmit = document.getElementById('btn-submit');
 
-      // 1. 若「下一題」按鈕顯示中，直接進入下一題
+      // 1. 若「下一題」按鈕顯示中（例如剛顯示完正確答案），直接進入下一題
       if (btnNext && !btnNext.classList.contains('hidden') && isElementVisible(btnNext)) {
         btnNext.click();
         return;
@@ -396,12 +446,12 @@
 
       const input = ensureValidActiveInput();
 
-      // 2. 若為多欄位分數輸入，且下一個欄位為空，自動跳至下一個欄位
+      // 2. 多欄位分數輸入：若下一個欄位為空，自動跳至下一個欄位
       if (input) {
-        const visibleInputs = getVisibleMathInputs();
-        const idx = visibleInputs.indexOf(input);
-        if (visibleInputs.length > 1 && idx >= 0 && idx < visibleInputs.length - 1) {
-          const nextInput = visibleInputs[idx + 1];
+        const enabledInputs = getVisibleMathInputs(false);
+        const idx = enabledInputs.indexOf(input);
+        if (enabledInputs.length > 1 && idx >= 0 && idx < enabledInputs.length - 1) {
+          const nextInput = enabledInputs[idx + 1];
           if (nextInput.value.trim() === '') {
             activeInput = nextInput;
             nextInput.focus();
@@ -410,13 +460,13 @@
         }
       }
 
-      // 3. 觸發「提交答案」按鈕
+      // 3. 點擊「提交答案」按鈕
       if (btnSubmit && !btnSubmit.classList.contains('hidden') && isElementVisible(btnSubmit)) {
         btnSubmit.click();
         return;
       }
 
-      // 4. 備援：對沒有 #btn-submit 的頁面派發 Enter 鍵盤事件
+      // 4. 備援：派發標準 Enter 鍵盤事件
       if (input) {
         const evt = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
         input.dispatchEvent(new KeyboardEvent('keydown', evt));
@@ -436,7 +486,7 @@
 
     if (action === 'hide') {
       manuallyHidden = true;
-      hidePad(true);
+      syncPadState(false);
       return;
     }
 
@@ -457,44 +507,48 @@
     }
   });
 
+  // 只有主動點擊右下角懸浮按鈕時，才解除「手動收起」狀態
   fab.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     manuallyHidden = false;
     const input = ensureValidActiveInput();
     if (input) {
       input.focus();
-      showPad(input);
     }
+    syncPadState(true);
   });
 
-  // 7. 監聽焦點與點擊
+  // 7. 監聽焦點、點擊、方向旋轉與 DOM 變化
   document.addEventListener('focusin', (e) => {
     const target = e.target;
-    if (isNumericMathInput(target) && !target.disabled && isElementVisible(target)) {
+    if (isNumericMathInput(target) && isElementVisible(target)) {
       patchInputElement(target);
-      activeInput = target;
-      if (!manuallyHidden) {
-        showPad(target);
-      } else {
-        fab.classList.add('visible');
+      if (!target.disabled) {
+        activeInput = target;
       }
+      syncPadState(true);
     } else if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') {
       activeInput = null;
-      hidePad(false);
+      closePadVisual(false);
     }
   });
 
   document.addEventListener('pointerdown', (e) => {
     const target = e.target;
-    if (isNumericMathInput(target) && !target.disabled && isElementVisible(target)) {
+    if (isNumericMathInput(target) && isElementVisible(target)) {
       patchInputElement(target);
-      manuallyHidden = false;
-      activeInput = target;
-      showPad(target);
+      if (!target.disabled) {
+        activeInput = target;
+      }
+      syncPadState(true);
     }
   });
 
-  // 監聽輸入框停用或題目切換（僅監聽 disabled 與 class，避免與 body 樣式衝突）
+  if (landscapeMQ.addEventListener) {
+    landscapeMQ.addEventListener('change', () => syncPadState(false));
+  }
+  window.addEventListener('orientationchange', () => setTimeout(() => syncPadState(false), 150));
+
   const observer = new MutationObserver((mutations) => {
     const hasRelevantChange = mutations.some((m) => {
       if (m.target === document.body || m.target === pad || m.target === fab || pad.contains(m.target)) {
@@ -505,13 +559,7 @@
     if (!hasRelevantChange) return;
 
     scanAndPatchInputs();
-    const visibleInputs = getVisibleMathInputs();
-    if (visibleInputs.length === 0) {
-      activeInput = null;
-      hidePad(false);
-    } else if (activeInput && (activeInput.disabled || !isElementVisible(activeInput))) {
-      activeInput = visibleInputs[0];
-    }
+    syncPadState(false);
   });
 
   observer.observe(document.body, {
@@ -523,4 +571,5 @@
 
   // 初始化
   scanAndPatchInputs();
+  syncPadState(false);
 })();
